@@ -326,7 +326,7 @@ Tracks requisitions for the **MDS-LANCET LABORATORIES-EMAIL** account from the d
    - a **scanned printout** (PDF from the scanner): read by OCR on the computer, about 10 seconds a page. Nothing is sent anywhere for reading.
    - **Patient Entry List screen captures** (screenshots of the Meditech screen put into a PDF): the numbers are read with a reader made for Meditech's screen font, about 5 seconds a page. Half-visible lines at the edge of a capture are skipped, and rows shown on two overlapping captures are counted once, so take captures that overlap by a row or two.
    - The check window lists every account heading found (**Which lists to upload**). The EMAIL account is ticked; if the file doesn't name the EMAIL account (as with screen captures), every list starts ticked and staff untick the ones that aren't EMAIL patients.
-2. The **Check this upload** window shows what will change: new, still to work, **already worked and therefore flagged for duplicate removal**, and no longer in the report (cleared).
+2. The **Check this upload** window shows what will change: new (goes on To work), already on To work or Pending (kept once, never listed twice), **already worked (skipped automatically)**, and no longer in the report (cleared).
    - For scans, any row whose Req # wasn't printed clearly is shown with a picture of that line (from the Req # column, so no names). Compare, correct the number if needed, and tick **Correct**, or **Leave out**. All such rows must be resolved before saving.
 3. Choose **Apply full report** (today's complete report) or **Add / update only** (part of a report; nothing is cleared). A warning appears if a large share of requisitions would be cleared.
 
@@ -334,7 +334,8 @@ Tracks requisitions for the **MDS-LANCET LABORATORIES-EMAIL** account from the d
 
 - **To work**: requisitions first seen in the latest upload and not yet worked. Tick them (or **Select all**) and **Mark as worked**, or use **Worked** on a row.
 - **Pending**: requisitions from **earlier lists** that still have not been worked, oldest first, with the date of the list, how many days it has been pending and **who uploaded it**. A requisition leaves Pending as soon as it is marked worked (or when it is no longer in a full report).
-- **Flagged for removal**: requisitions already worked but still in the latest report. Remove the duplicates in Meditech, then **Mark as removed**. **Copy all Req #s** copies the list to paste into Meditech. A removed requisition that appears again is flagged again (with a *2× flagged* label).
+- **Already worked requisitions are skipped automatically.** If a new report contains a Req # that has already been worked, even one worked long ago that had left the report and come back, it is not put back on To work and is not flagged. It stays on **Worked** (with *Skipped in n later reports*), the upload counts it as *already worked (skipped)*, and the Audit trail records each skip. Worked Req #s are kept permanently, so this works however old the original work is.
+- **Flagged for removal**: only appears while there are requisitions flagged before automatic skipping was switched on (`14_email_skip_worked.sql`). Remove them in Meditech, then **Mark as removed**; the tab disappears when it is empty.
 - **Worked**: what has been worked or removed, with who and when. **Undo** puts one back.
 - **Uploads**: every upload with its counts. **Undo it** (next to *Last upload*) reverses the most recent upload completely.
 - **Audit trail** (admins only): every upload, undo, requisition added, worked, flagged, removed and cleared, with who and when. Filter by dates, Req #, person or action; click a Req # to see its full history; **Export (CSV)**. It is recorded automatically and cannot be edited or deleted.
@@ -435,7 +436,7 @@ Open the Render address. Because nobody exists yet, the app shows **Create the f
 
 ### 5. Upgrading an existing installation
 
-1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql` and `13_delay_notes.sql` not yet run, in that order, in the SQL Editor.
+1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql`, `13_delay_notes.sql` and `14_email_skip_worked.sql` not yet run, in that order, in the SQL Editor.
 2. Redeploy the `manage-staff` Edge Function with the current `supabase/functions/manage-staff/index.ts` (it adds the Courier role and photo clean-up). Keep **Verify JWT** off.
 3. Push the updated code to GitHub so Render redeploys.
 
@@ -517,6 +518,7 @@ supabase/
   11_email_audit.sql        Email tracking audit trail (admins only)
   12_sample_receipt_audit.sql  Who received each sample (by name) + permanent receive/undo history
   13_delay_notes.sql           Delay reasons on late cases + admin follow-up (Delays tab)
+  14_email_skip_worked.sql     Email tracking: already-worked Req #s in a new report are skipped, not flagged
   10_load_routes.sql        Loads 11 courier routes, 98 route sites and 29 branches/depots (safe to re-run)
   functions/manage-staff/index.ts   Edge Function for staff accounts
   optional_add_staff_by_sql.sql     Manual alternative to the Staff tab

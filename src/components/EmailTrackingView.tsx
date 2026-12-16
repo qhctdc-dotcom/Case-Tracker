@@ -14,14 +14,14 @@ function plan(rows: { r_number: string }[], items: api.EmailItem[], mode: "full"
   const byR = new Map(items.map((i) => [i.r_number, i]));
   const touched = new Set<number>();
   const seenNew = new Set<string>();
-  const p = { new: 0, carried: 0, flagged: [] as string[], back: 0, cleared: 0 };
+  const p = { new: 0, carried: 0, skipped: [] as string[], back: 0, cleared: 0 };
   for (const row of rows) {
     const it = byR.get(row.r_number);
     if (it && touched.has(it.id)) continue;
     if (!it) { if (!seenNew.has(row.r_number)) { seenNew.add(row.r_number); p.new++; } continue; }
     touched.add(it.id);
-    if (it.status === "open") p.carried++;
-    else if (it.status === "worked" || it.status === "removed") p.flagged.push(it.r_number);
+    if (it.status === "open") p.carried++; // still to work: kept once, never listed twice
+    else if (it.status === "worked" || it.status === "removed" || it.worked_at) p.skipped.push(it.r_number); // already worked: skipped automatically
     else p.back++;
   }
   if (mode === "full") p.cleared = items.filter((i) => i.status !== "cleared" && !touched.has(i.id)).length;
@@ -99,9 +99,9 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
     setSaving(true);
     try {
       const s = await api.emailApplyUpload(report.fileName, report.source, report.runDate, mode, finalRows);
-      toast(`Upload saved: ${s.new} new, ${s.carried_over} still to work, ${s.flagged} flagged for removal${mode === "full" ? `, ${s.cleared} cleared` : ""}.`);
+      toast(`Upload saved: ${s.new} new, ${s.carried_over} already on the list (kept once), ${s.already_worked ?? 0} already worked (skipped)${mode === "full" ? `, ${s.cleared} cleared` : ""}.`);
       setReport(null);
-      setTab(s.flagged ? "flagged" : "work");
+      setTab("work");
       await load();
     } catch (e: any) { toast(`${e.message}. Nothing was saved.`, "err"); }
     finally { setSaving(false); }
@@ -182,13 +182,14 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
       <div className="flex gap-8 sm:gap-12 flex-wrap mb-5">
         <Stat label="To work (today's list)" value={lists.work.length} color={lists.work.length ? C.accent : C.ink} />
         <Stat label="Pending from earlier lists" value={lists.pending.length} color={lists.pending.length ? C.warning : C.ink} />
-        <Stat label="Flagged for duplicate removal" value={lists.flagged.length} color={lists.flagged.length ? C.danger : C.ink} />
+        <Stat label="Already worked, skipped in latest upload" value={latest?.stats?.already_worked ?? 0} color={C.ink} />
+        {lists.flagged.length > 0 && <Stat label="Flagged before (to remove)" value={lists.flagged.length} color={C.danger} />}
         <Stat label="Worked today" value={workedToday} color={C.success} />
       </div>
 
       <div className="flex flex-wrap gap-2 items-center mb-4">
         <div role="tablist" className="inline-flex rounded-lg border overflow-hidden" style={{ borderColor: C.line }}>
-          {([["work", `To work (${lists.work.length})`], ["pending", `Pending (${lists.pending.length})`], ["flagged", `Flagged for removal (${lists.flagged.length})`], ["worked", "Worked"], ["history", "Uploads"],
+          {([["work", `To work (${lists.work.length})`], ["pending", `Pending (${lists.pending.length})`], ...(lists.flagged.length || tab === "flagged" ? [["flagged", `Flagged for removal (${lists.flagged.length})`]] : []), ["worked", "Worked"], ["history", "Uploads"],
             ...(isAdmin ? [["audit", "Audit trail"]] : [])] as [Tab, string][]).map(([k, label]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className="px-4 py-2 text-sm cursor-pointer"
               style={{ background: tab === k ? (k === "flagged" && lists.flagged.length ? C.danger : C.ink) : C.surface, color: tab === k ? C.surface : C.ink, fontWeight: tab === k ? 600 : 400 }}>
@@ -218,7 +219,7 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
       {tab === "audit" && isAdmin && <AuditTrail toast={toast} />}
       {tab === "flagged" && (
         <>
-          <Note tone="warn">These requisitions were already worked but are <b>still in the latest report</b>. Remove the duplicates in Meditech, then mark them here.</Note>
+          <Note tone="warn">These were flagged as duplicates <b>before already-worked requisitions were skipped automatically</b>. Remove them in Meditech, then mark them here. New uploads no longer add to this list; the tab disappears once it is empty.</Note>
           <ItemTable items={lists.flagged} sel={sel} setSel={setSel} latestBatch={latest?.id ?? null} mode="flagged"
             bulk={<>
               {selected.length > 0 && <Button tone="primary" onClick={() => markRemoved(selected)}>Mark {selected.length} as removed</Button>}
@@ -239,7 +240,7 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
         <div className="card overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="text-left text-xs text-ink-3" style={{ background: C.raised }}>
-              {["Uploaded", "By", "File", "Type", "Report run", "Rows", "New", "To work", "Flagged", "Cleared", ""].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}
+              {["Uploaded", "By", "File", "Type", "Report run", "Rows", "New", "Already listed", "Already worked (skipped)", "Flagged", "Cleared", ""].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}
             </tr></thead>
             <tbody>
               {(data?.batches || []).map((b) => (
@@ -252,12 +253,13 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
                   <td className="px-3 py-2 num">{b.row_count}</td>
                   <td className="px-3 py-2 num">{b.stats?.new ?? ""}</td>
                   <td className="px-3 py-2 num">{b.stats?.carried_over ?? ""}</td>
-                  <td className="px-3 py-2 num">{b.stats?.flagged ?? ""}</td>
+                  <td className="px-3 py-2 num">{b.stats?.already_worked ?? ""}</td>
+                  <td className="px-3 py-2 num">{b.stats?.flagged || ""}</td>
                   <td className="px-3 py-2 num">{b.stats?.cleared ?? ""}</td>
                   <td className="px-3 py-2">{b.undone_at && <Badge color={C.ink3}>Undone</Badge>}</td>
                 </tr>
               ))}
-              {!data?.batches.length && <tr><td className="px-3 py-6 text-ink-3" colSpan={11}>No uploads yet.</td></tr>}
+              {!data?.batches.length && <tr><td className="px-3 py-6 text-ink-3" colSpan={12}>No uploads yet.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -302,11 +304,12 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
             </div>
 
             <dl className="text-sm mb-4">
-              {([["New to the list", p.new], ["Still to work (carried over)", p.carried], ["Already worked: will be FLAGGED for duplicate removal", p.flagged.length],
-                ...(p.back ? [["Back in the report after leaving it", p.back]] : []),
+              {([["New: will go on To work", p.new], ["Already on To work or Pending: kept once, not added again", p.carried],
+                ["Already worked: skipped automatically (stays on Worked)", p.skipped.length],
+                ...(p.back ? [["Back in the report after leaving it (never worked): to work again", p.back]] : []),
                 ["No longer in the report: will be cleared", p.cleared]] as [string, number][]).map(([k, v]) => (
                 <div key={k} className="flex justify-between gap-4 py-1.5 border-b" style={{ borderColor: C.line }}>
-                  <dt className="text-ink-2">{k}</dt><dd className="num font-semibold" style={{ color: k.includes("FLAGGED") && v ? C.danger : C.ink }}>{v}</dd>
+                  <dt className="text-ink-2">{k}</dt><dd className="num font-semibold" style={{ color: k.startsWith("Already worked") && v ? C.success : C.ink }}>{v}</dd>
                 </div>
               ))}
             </dl>
@@ -415,6 +418,9 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
                     {mode === "worked" && (i.status === "removed"
                       ? <>Duplicate removed by {(i.removed_by || "").split("@")[0]}, <span className="num">{fmtIso(i.removed_at)}</span></>
                       : <>Worked by {(i.worked_by || "").split("@")[0]}, <span className="num">{fmtIso(i.worked_at)}</span></>)}
+                    {mode === "worked" && !!i.times_skipped && (
+                      <span className="block text-xs text-ink-3">Skipped in {i.times_skipped} later {i.times_skipped === 1 ? "report" : "reports"}, last <span className="num">{fmtIso(i.last_skipped_at)}</span></span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-ink-2">{mode === "pending" && (() => { const b = i.first_batch_id != null ? batchMap?.get(i.first_batch_id) : undefined; return b ? b.uploaded_by.split("@")[0] : ""; })()}{mode === "flagged" && <>{i.times_flagged > 1 ? <Badge color={C.danger}>{i.times_flagged}× flagged</Badge> : "Since"} <span className="num">{fmtIso(i.flagged_at)}</span></>}</td>
                   <td className="px-3 py-2 text-right">{rowAction(i)}</td>
@@ -432,14 +438,16 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
 const ACTION_COLOR: Record<string, string> = {
   "Uploaded report": C.accent, "Upload undone": C.danger, "Added from report": C.ink3, "Marked worked": C.success, "Worked undone": C.warning,
   "Flagged for duplicate removal": C.danger, "Marked removed in Meditech": C.success, "Removal undone": C.warning,
-  "Cleared (no longer in report)": C.ink3, "Back in report": C.warning,
+  "Cleared (no longer in report)": C.ink3, "Back in report": C.warning, "Already worked: skipped": C.ink2,
 };
 const dayInput = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function describe(r: api.EmailAuditRow): string {
   const d = r.details || {};
   if (r.action === "Uploaded report")
-    return `${d.file ?? ""} (${d.type === "scan" ? "scanned" : "Meditech file"}${d.mode === "partial" ? ", add only" : ""}${d.report_run ? `, run ${d.report_run}` : ""}): ${d.rows} rows, ${d.new} new, ${d.carried_over} carried over, ${d.flagged} flagged, ${d.cleared} cleared`;
+    return `${d.file ?? ""} (${d.type === "scan" ? "scanned" : "Meditech file"}${d.mode === "partial" ? ", add only" : ""}${d.report_run ? `, run ${d.report_run}` : ""}): ${d.rows} rows, ${d.new} new, ${d.carried_over} already listed, ${d.already_worked != null ? `${d.already_worked} already worked (skipped)` : `${d.flagged} flagged`}, ${d.cleared} cleared`;
+  if (r.action === "Already worked: skipped")
+    return `worked by ${String(d.worked_by ?? "").split("@")[0]}${d.worked_at ? ` at ${fmtIso(d.worked_at)}` : ""}${d.times_skipped > 1 ? `; skipped ${d.times_skipped} times` : ""}`;
   if (r.action === "Upload undone") return `${d.file ?? ""}, uploaded by ${String(d.uploaded_by ?? "").split("@")[0]} at ${fmtIso(d.uploaded_at)}`;
   if (r.action === "Flagged for duplicate removal" && d.times_flagged > 1) return `flagged ${d.times_flagged} times`;
   if (r.action === "Cleared (no longer in report)" && d.was && d.was !== "open") return `was ${d.was}`;

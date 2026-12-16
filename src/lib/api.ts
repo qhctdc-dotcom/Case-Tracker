@@ -492,6 +492,7 @@ export interface EmailItem {
   status: "open" | "worked" | "removed" | "cleared"; duplicate_flag: boolean; times_flagged: number;
   first_batch_id: number | null; last_batch_id: number | null; worked_by: string | null; worked_at: string | null;
   flagged_at: string | null; removed_by: string | null; removed_at: string | null; cleared_at: string | null;
+  times_skipped?: number; last_skipped_at?: string | null; // 14_email_skip_worked.sql
 }
 export interface EmailBatch {
   id: number; file_name: string | null; source: string | null; run_date: string | null; mode: "full" | "partial";
@@ -500,7 +501,8 @@ export interface EmailBatch {
 export async function loadEmailTracking() {
   const since = new Date(Date.now() - 30 * 86400e3).toISOString();
   const [items, batches] = await Promise.all([
-    fetchAll<EmailItem>("email_items", "*", "id").then((all) => all.filter((i) => i.status !== "cleared" || (i.cleared_at || "") >= since)),
+    fetchAll<EmailItem>("email_items", "*", "id")// Cleared items that were worked are kept too, so the upload preview knows they'd be skipped
+    .then((all) => all.filter((i) => i.status !== "cleared" || !!i.worked_at || (i.cleared_at || "") >= since)),
     call(client().from("email_batches").select("*").order("id", { ascending: false }).limit(1000), "Uploads") as Promise<EmailBatch[]>,
   ]);
   return { items, batches };
