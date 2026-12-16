@@ -493,6 +493,7 @@ export interface EmailItem {
   first_batch_id: number | null; last_batch_id: number | null; worked_by: string | null; worked_at: string | null;
   flagged_at: string | null; removed_by: string | null; removed_at: string | null; cleared_at: string | null;
   times_skipped?: number; last_skipped_at?: string | null; // 14_email_skip_worked.sql
+  carried_at?: string | null; carried_by?: string | null; tat_at?: string | null; tat_set_by?: string | null; tat_set_at?: string | null; // 15_email_carry_over.sql
 }
 export interface EmailBatch {
   id: number; file_name: string | null; source: string | null; run_date: string | null; mode: "full" | "partial";
@@ -512,7 +513,13 @@ export const emailApplyUpload = (fileName: string, source: string, runDate: stri
   call(client().rpc("email_apply_upload", { p_file_name: fileName, p_source: source, p_run_date: runDate, p_mode: mode, p_rows: rows }), "Saving upload") as Promise<Record<string, number>>;
 export const emailUndoUpload = () => call(client().rpc("email_undo_upload"), "Undo upload");
 export const emailMarkWorked = (ids: number[]) => call(client().rpc("email_mark_worked", { p_ids: ids }), "Marking worked") as Promise<number>;
-export const emailUndoWorked = (id: number) => call(client().rpc("email_undo_worked", { p_id: id }), "Undo");
+const carryErr = (e: Error) => /email_close_day|email_set_tat|email_uncarry|schema cache|carried_at/i.test(e.message)
+  ? new Error("Carry-over isn't set up yet. Ask an admin to run supabase/15_email_carry_over.sql in the Supabase SQL Editor.") : e;
+export const emailCloseDay = () => (call(client().rpc("email_close_day"), "Closing the day") as Promise<number>).catch((e) => { throw carryErr(e); });
+export const emailSetTat = (ids: number[], tat: string | null) =>
+  (call(client().rpc("email_set_tat", { p_ids: ids, p_tat: tat }), "Setting TAT") as Promise<number>).catch((e) => { throw carryErr(e); });
+export const emailUncarry = (ids: number[]) => (call(client().rpc("email_uncarry", { p_ids: ids }), "Moving back") as Promise<number>).catch((e) => { throw carryErr(e); });
+export const emailUndoWorked =(id: number) => call(client().rpc("email_undo_worked", { p_id: id }), "Undo");
 export const emailMarkRemoved = (ids: number[]) => call(client().rpc("email_mark_removed", { p_ids: ids }), "Marking removed") as Promise<number>;
 export const emailUndoRemoved = (id: number) => call(client().rpc("email_undo_removed", { p_id: id }), "Undo");
 export function subscribeEmail(onChange: () => void) {

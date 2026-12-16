@@ -1,11 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../lib/api";
 import { EMAIL_ACCOUNT_LABEL, readReport, type ParsedReport, type ReportRow } from "../lib/emailReport";
-import { fmtIso } from "../lib/tracker";
+import { fmtIso, toLocalInput, type Slice } from "../lib/tracker";
 import { Badge, Button, C, Modal, Note, Stat, csvCell, downloadFile, inputBase, stamp, tint } from "./ui";
+import { DelayNoteModal, DelayStatusBadge, delayText } from "./DelayNote";
 
-type Tab = "work" | "pending" | "flagged" | "worked" | "history" | "audit";
-type ListKey = "work" | "pending" | "flagged" | "worked";
+type Tab = "work" | "pending" | "carried" | "flagged" | "worked" | "history" | "audit";
+type ListKey = "work" | "pending" | "carried" | "flagged" | "worked";
+
+/** "3h 20m left" / "1d 2h overdue" against a TAT. */
+function tatState(tat: string | null | undefined, now: number): { text: string; color: string; over: boolean } | null {
+  if (!tat) return null;
+  const m = (new Date(tat).getTime() - now) / 60000;
+  const f = (x: number) => { x = Math.round(Math.abs(x)); const d = Math.floor(x / 1440), h = Math.floor((x % 1440) / 60), mm = x % 60;
+    return d ? `${d}d ${h}h` : h ? `${h}h ${mm}m` : `${mm}m`; };
+  if (m < 0) return { text: `${f(m)} overdue`, color: C.danger, over: true };
+  return { text: `${f(m)} left`, color: m <= 60 ? C.warning : C.ink2, over: false };
+}
+const EMAIL_DEPT = "Email";
+/** The shape the delay-reason form expects, for a carried-over Email Req #. */
+function emailAsSlice(i: api.EmailItem): Slice {
+  return {
+    id: `${i.r_number}__${EMAIL_DEPT}`, rNumber: i.r_number, patientId: i.r_number, clientRaw: "", clientDisplay: EMAIL_ACCOUNT_LABEL,
+    isAlist: false, department: EMAIL_DEPT as Slice["department"], pair: "Heme-Micro" as Slice["pair"], tests: [], pendingTests: "",
+    reportDate: fmtIso(i.tat_at), reportDateTime: i.tat_at || new Date().toISOString(), status: "Pending",
+    lastSeen: new Date().toISOString(), dateAdded: i.carried_at || null, completedAt: null,
+  };
+}
 type CheckState = Record<number, { r: string; acc: string; ok: boolean; skip: boolean }>;
 
 /** What an upload would do, compared with what is stored (same rules as the database). */
@@ -40,6 +61,8 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
   const [groupsOn, setGroupsOn] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
 
   const load = useCallback(async () => {
     try { setData(await api.loadEmailTracking()); setErr(null); } catch (e: any) { setErr(e.message); }
@@ -125,10 +148,13 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
     const m = (i: api.EmailItem) => !q || i.r_number.includes(q) || (i.acc_number || "").includes(q);
     return {
       // Today's list: not worked, first seen in the latest upload
-      work: items.filter((i) => i.status === "open" && i.first_batch_id === latestId && m(i)).sort((a, b) => (a.collection || "").localeCompare(b.collection || "")),
+      work: items.filter((i) => i.status === "open" && !i.carried_at && i.first_batch_id === latestId && m(i)).sort((a, b) => (a.collection || "").localeCompare(b.collection || "")),
       // Pending: not worked, carried over from an earlier upload (oldest first). Leaves this list once worked.
-      pending: items.filter((i) => i.status === "open" && i.first_batch_id !== latestId && m(i))
+      pending: items.filter((i) => i.status === "open" && !i.carried_at && i.first_batch_id !== latestId && m(i))
         .sort((a, b) => (a.first_batch_id ?? 0) - (b.first_batch_id ?? 0) || (a.collection || "").localeCompare(b.collection || "")),
+      // Carried over at the end of a day: needs a TAT. No TAT first, then soonest TAT.
+      carried: items.filter((i) => i.status === "open" && !!i.carried_at && m(i))
+        .sort((a, b) => (a.tat_at ? 1 : 0) - (b.tat_at ? 1 : 0) || (a.tat_at || "").localeCompare(b.tat_at || "") || (a.carried_at || "").localeCompare(b.carried_at || "")),
       flagged: items.filter((i) => i.duplicate_flag && m(i)).sort((a, b) => (a.flagged_at || "").localeCompare(b.flagged_at || "")),
       worked: items.filter((i) => ((i.status === "worked" && !i.duplicate_flag) || i.status === "removed") && m(i))
         .sort((a, b) => (b.removed_at || b.worked_at || "").localeCompare(a.removed_at || a.worked_at || "")),
@@ -144,17 +170,50 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
     if (!confirm(`Confirm ${ids.length} duplicate${ids.length === 1 ? " has" : "s have"} been removed from Meditech?`)) return;
     try { const n = await api.emailMarkRemoved(ids); toast(`${n} marked as removed.`); setSel({}); await load(); } catch (e: any) { toast(e.message, "err"); }
   }
+  /* ---------- end of day: carry over and TAT ---------- */
+  const leftToday = (data?.items || []).filter((i) => i.status === "open" && !i.carried_at).length;
+  async function closeDay() {
+    if (!leftToday) return toast("Nothing left to carry over: To work and Pending are empty.");
+    if (!confirm(`Close the day?\n\n${leftToday} Req # ${leftToday === 1 ? "is" : "are"} still not worked (To work and Pending). ${leftToday === 1 ? "It" : "They"} will move to the Carried over tab, where you type in a TAT for each.`)) return;
+    try { const n = await api.emailCloseDay(); toast(`${n} carried over. Now set their TATs.`); setTab("carried"); await load(); } catch (e: any) { toast(e.message, "err"); }
+  }
+  const [tatFor, setTatFor] = useState<number[] | null>(null);
+  async function uncarry(ids: number[]) {
+    if (!confirm(`Move ${ids.length} Req # back to To work / Pending? Any TAT set on ${ids.length === 1 ? "it" : "them"} is removed.`)) return;
+    try { const n = await api.emailUncarry(ids); toast(`${n} moved back.`); setSel({}); await load(); } catch (e: any) { toast(e.message, "err"); }
+  }
+  const carriedOver = lists.carried.filter((i) => tatState(i.tat_at, now)?.over).length;
+  const noTat = lists.carried.filter((i) => !i.tat_at).length;
+
+  // Delay reasons for overdue carried-over Req #s (same notes as the Tracker, department "Email")
+  const [notes, setNotes] = useState<Record<string, api.DelayNote>>({});
+  const [delayItem, setDelayItem] = useState<api.EmailItem | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const loadNotes = () => api.loadDelayNotes(new Date(Date.now() - 180 * 86400e3).toISOString())
+      .then((rows) => { if (alive) setNotes(Object.fromEntries(rows.filter((n) => n.department === EMAIL_DEPT).map((n) => [n.r_number, n]))); })
+      .catch(() => { /* delay notes not set up */ });
+    loadNotes();
+    let t: number | undefined; let unsub = () => {};
+    try { unsub = api.subscribeDelayNotes(() => { clearTimeout(t); t = window.setTimeout(loadNotes, 600); }); } catch { /* offline */ }
+    return () => { alive = false; unsub(); clearTimeout(t); };
+  }, []);
+
   function copyFlagged() {
     const txt = lists.flagged.map((i) => i.r_number).join("\n");
     navigator.clipboard?.writeText(txt).then(() => toast(`${lists.flagged.length} Req #s copied.`), () => toast("Couldn't copy; use Export instead.", "err"));
   }
   function exportCsv(which: ListKey) {
-    const rows = [["Req #", "Acc #", "Collected", "Entered", "First uploaded", "Uploaded by", "Days pending", "Status", "Flagged for removal", "Times flagged", "Worked by", "Worked at", "Removed by", "Removed at"].join(",")];
+    const rows = [["Req #", "Acc #", "Collected", "Entered", "First uploaded", "Uploaded by", "Days pending", "Status", "Flagged for removal", "Times flagged", "Worked by", "Worked at", "Removed by", "Removed at",
+      "Carried over", "Carried over by", "TAT", "TAT set by", "TAT status", "Delay reason"].join(",")];
     lists[which].forEach((i) => {
       const b = i.first_batch_id != null ? batchMap.get(i.first_batch_id) : undefined;
       rows.push([i.r_number, i.acc_number || "", i.collection || "", i.entered || "", fmtIso(b?.uploaded_at), csvCell(b?.uploaded_by),
         i.status === "open" && b ? daysSince(b.uploaded_at) : "", i.status, i.duplicate_flag ? "Yes" : "",
-        i.times_flagged, csvCell(i.worked_by), fmtIso(i.worked_at), csvCell(i.removed_by), fmtIso(i.removed_at)].join(","));
+        i.times_flagged, csvCell(i.worked_by), fmtIso(i.worked_at), csvCell(i.removed_by), fmtIso(i.removed_at),
+        fmtIso(i.carried_at), csvCell(i.carried_by), fmtIso(i.tat_at), csvCell(i.tat_set_by),
+        csvCell(i.tat_at ? (i.status === "open" ? tatState(i.tat_at, now)!.text : i.worked_at ? (i.worked_at > i.tat_at ? "Worked late" : "Worked on time") : "") : i.carried_at ? "No TAT yet" : ""),
+        csvCell(notes[i.r_number]?.reason_category || "")].join(","));
     });
     downloadFile(`email_tracking_${which}_${stamp()}.csv`, rows.join("\n"), "text/csv;charset=utf-8;");
   }
@@ -175,13 +234,18 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
         </div>
         <div>
           <input ref={fileRef} type="file" accept=".pdf,.txt,.png,.jpg,.jpeg,application/pdf,text/plain,image/*" multiple className="sr-only" id="email-upload" onChange={(e) => onFile(e.target.files)} />
-          <label htmlFor="email-upload" className="inline-flex items-center rounded-md px-4 py-2 text-base font-semibold cursor-pointer bg-accent text-accent-ink">Upload today's report</label>
+          <div className="flex gap-2 flex-wrap justify-end">
+            <Button className="px-4 py-2 text-base" onClick={closeDay} title="Move everything still not worked to the Carried over tab">Close the day ({leftToday})</Button>
+            <label htmlFor="email-upload" className="inline-flex items-center rounded-md px-4 py-2 text-base font-semibold cursor-pointer bg-accent text-accent-ink">Upload today's report</label>
+          </div>
         </div>
       </div>
 
       <div className="flex gap-8 sm:gap-12 flex-wrap mb-5">
         <Stat label="To work (today's list)" value={lists.work.length} color={lists.work.length ? C.accent : C.ink} />
         <Stat label="Pending from earlier lists" value={lists.pending.length} color={lists.pending.length ? C.warning : C.ink} />
+        <Stat label="Carried over" value={lists.carried.length} color={lists.carried.length ? C.ink : C.ink3}
+          sub={lists.carried.length ? `${carriedOver} overdue · ${noTat} without TAT` : undefined} />
         <Stat label="Already worked, skipped in latest upload" value={latest?.stats?.already_worked ?? 0} color={C.ink} />
         {lists.flagged.length > 0 && <Stat label="Flagged before (to remove)" value={lists.flagged.length} color={C.danger} />}
         <Stat label="Worked today" value={workedToday} color={C.success} />
@@ -189,10 +253,10 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
 
       <div className="flex flex-wrap gap-2 items-center mb-4">
         <div role="tablist" className="inline-flex rounded-lg border overflow-hidden" style={{ borderColor: C.line }}>
-          {([["work", `To work (${lists.work.length})`], ["pending", `Pending (${lists.pending.length})`], ...(lists.flagged.length || tab === "flagged" ? [["flagged", `Flagged for removal (${lists.flagged.length})`]] : []), ["worked", "Worked"], ["history", "Uploads"],
+          {([["work", `To work (${lists.work.length})`], ["pending", `Pending (${lists.pending.length})`], ["carried", `Carried over (${lists.carried.length})`], ...(lists.flagged.length || tab === "flagged" ? [["flagged", `Flagged for removal (${lists.flagged.length})`]] : []), ["worked", "Worked"], ["history", "Uploads"],
             ...(isAdmin ? [["audit", "Audit trail"]] : [])] as [Tab, string][]).map(([k, label]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className="px-4 py-2 text-sm cursor-pointer"
-              style={{ background: tab === k ? (k === "flagged" && lists.flagged.length ? C.danger : C.ink) : C.surface, color: tab === k ? C.surface : C.ink, fontWeight: tab === k ? 600 : 400 }}>
+              style={{ background: tab === k ? ((k === "flagged" && lists.flagged.length) || (k === "carried" && carriedOver) ? C.danger : C.ink) : C.surface, color: tab === k ? C.surface : C.ink, fontWeight: tab === k ? 600 : 400 }}>
               {label}
             </button>
           ))}
@@ -214,6 +278,32 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
             bulk={selected.length > 0 && <Button tone="primary" onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>}
             rowAction={(i) => <Button onClick={() => markWorked([i.id])}>Worked</Button>}
             empty="Nothing pending from earlier lists." />
+        </>
+      )}
+      <TatModal ids={tatFor} items={data?.items || []} onClose={() => setTatFor(null)}
+        onSaved={async (n) => { toast(`TAT set for ${n} Req #${n === 1 ? "" : "s"}.`); setSel({}); await load(); }} />
+      <DelayNoteModal c={delayItem ? emailAsSlice(delayItem) : null} note={delayItem ? notes[delayItem.r_number] || null : null} now={now}
+        onClose={() => setDelayItem(null)} onSaved={(m) => toast(m)} />
+      {tab === "carried" && (
+        <>
+          <Note tone="info">Req #s still not worked when the day was closed. <b>Type in a TAT</b> for each one (tick several to set them together). Each shows time left or how long it is overdue, and leaves this tab when it is marked worked. Overdue ones can be given a delay reason, which admins see on the Delays page.</Note>
+          <ItemTable items={lists.carried} sel={sel} setSel={setSel} latestBatch={latestId} mode="carried" now={now} notes={notes}
+            bulk={selected.length > 0 && <>
+              <Button tone="primary" onClick={() => setTatFor(selected)}>Set TAT for {selected.length}</Button>
+              <Button onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>
+              <Button tone="quiet" onClick={() => uncarry(selected)}>Move back</Button>
+            </>}
+            rowAction={(i) => <span className="inline-flex gap-1.5 flex-wrap justify-end">
+              {tatState(i.tat_at, now)?.over && (notes[i.r_number]
+                ? <button className="text-left cursor-pointer" onClick={() => setDelayItem(i)} title={notes[i.r_number].reason}>
+                    <span className="block text-xs text-ink">{notes[i.r_number].reason_category}</span>
+                    <span className="flex gap-1 items-center"><span className="num text-xs text-ink-2">+{delayText(notes[i.r_number].delay_minutes)}</span><DelayStatusBadge s={notes[i.r_number].status} /></span>
+                  </button>
+                : <Button tone="danger" onClick={() => setDelayItem(i)}>Delay reason</Button>)}
+              <Button onClick={() => setTatFor([i.id])}>{i.tat_at ? "Change TAT" : "Set TAT"}</Button>
+              <Button onClick={() => markWorked([i.id])}>Worked</Button>
+            </span>}
+            empty="Nothing carried over. At the end of the day, use Close the day to move everything still not worked here." />
         </>
       )}
       {tab === "audit" && isAdmin && <AuditTrail toast={toast} />}
@@ -371,9 +461,9 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
 
 const daysSince = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400e3));
 
-function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBatch, batchMap }: {
-  items: api.EmailItem[]; sel: Record<number, boolean>; setSel: (s: Record<number, boolean>) => void; mode: "work" | "pending" | "flagged" | "worked";
-  batchMap?: Map<number, api.EmailBatch>;
+function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBatch, batchMap, now = Date.now() }: {
+  items: api.EmailItem[]; sel: Record<number, boolean>; setSel: (s: Record<number, boolean>) => void; mode: "work" | "pending" | "carried" | "flagged" | "worked";
+  batchMap?: Map<number, api.EmailBatch>; now?: number; notes?: Record<string, api.DelayNote>;
   bulk?: React.ReactNode; rowAction: (i: api.EmailItem) => React.ReactNode; empty: string; latestBatch: number | null;
 }) {
   const selectable = mode !== "worked";
@@ -393,13 +483,14 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
           <table className="w-full text-sm">
             <thead><tr className="text-left text-xs text-ink-3">
               {selectable && <th className="px-4 py-2 w-8"></th>}
-              {["Req #", "Acc #", "Collected", "Entered", mode === "work" ? "On the list" : mode === "pending" ? "Pending since (list uploaded)" : mode === "flagged" ? "Worked" : "Done",
-                mode === "flagged" ? "Flagged" : mode === "pending" ? "Uploaded by" : "", ""].map((h, i) =>
+              {["Req #", "Acc #", "Collected", "Entered", mode === "work" ? "On the list" : mode === "pending" ? "Pending since (list uploaded)" : mode === "carried" ? "Carried over" : mode === "flagged" ? "Worked" : "Done",
+                mode === "flagged" ? "Flagged" : mode === "pending" ? "Uploaded by" : mode === "carried" ? "TAT" : "", ""].map((h, i) =>
                 <th key={i} className="px-3 py-2 font-medium">{h}</th>)}
             </tr></thead>
             <tbody>
               {items.map((i) => (
-                <tr key={i.id} className="border-t" style={{ borderColor: C.line, background: sel[i.id] ? tint(C.accent, 7) : undefined }}>
+                <tr key={i.id} className="border-t" style={{ borderColor: C.line, background: sel[i.id] ? tint(C.accent, 7) : undefined,
+                  boxShadow: mode === "carried" && tatState(i.tat_at, now)?.over ? `inset 4px 0 0 ${C.danger}` : undefined }}>
                   {selectable && <td className="px-4 py-2"><input type="checkbox" className="w-4 h-4" checked={!!sel[i.id]} onChange={(e) => setSel({ ...sel, [i.id]: e.target.checked })} aria-label={`Select ${i.r_number}`} /></td>}
                   <td className="px-3 py-2 num font-semibold text-ink">{i.r_number}</td>
                   <td className="px-3 py-2 num text-ink-2">{i.acc_number}</td>
@@ -418,11 +509,23 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
                     {mode === "worked" && (i.status === "removed"
                       ? <>Duplicate removed by {(i.removed_by || "").split("@")[0]}, <span className="num">{fmtIso(i.removed_at)}</span></>
                       : <>Worked by {(i.worked_by || "").split("@")[0]}, <span className="num">{fmtIso(i.worked_at)}</span></>)}
+                    {mode === "carried" && <><span className="num">{fmtIso(i.carried_at)}</span> <span className="text-xs text-ink-3">by {(i.carried_by || "").split("@")[0]}</span></>}
+                    {mode === "worked" && i.tat_at && i.worked_at && (
+                      <span className="block text-xs" style={{ color: i.worked_at > i.tat_at ? C.danger : C.success }}>
+                        {i.worked_at > i.tat_at ? "Worked after its TAT" : "Worked within its TAT"} (<span className="num">{fmtIso(i.tat_at)}</span>)
+                      </span>
+                    )}
                     {mode === "worked" && !!i.times_skipped && (
                       <span className="block text-xs text-ink-3">Skipped in {i.times_skipped} later {i.times_skipped === 1 ? "report" : "reports"}, last <span className="num">{fmtIso(i.last_skipped_at)}</span></span>
                     )}
                   </td>
-                  <td className="px-3 py-2 text-ink-2">{mode === "pending" && (() => { const b = i.first_batch_id != null ? batchMap?.get(i.first_batch_id) : undefined; return b ? b.uploaded_by.split("@")[0] : ""; })()}{mode === "flagged" && <>{i.times_flagged > 1 ? <Badge color={C.danger}>{i.times_flagged}× flagged</Badge> : "Since"} <span className="num">{fmtIso(i.flagged_at)}</span></>}</td>
+                  <td className="px-3 py-2 text-ink-2">{mode === "pending" && (() => { const b = i.first_batch_id != null ? batchMap?.get(i.first_batch_id) : undefined; return b ? b.uploaded_by.split("@")[0] : ""; })()}{mode === "flagged" && <>{i.times_flagged > 1 ? <Badge color={C.danger}>{i.times_flagged}× flagged</Badge> : "Since"} <span className="num">{fmtIso(i.flagged_at)}</span></>}
+                    {mode === "carried" && (() => {
+                      const s = tatState(i.tat_at, now);
+                      if (!s) return <Badge color={C.warning}>No TAT yet</Badge>;
+                      return <><span className="num text-ink">{fmtIso(i.tat_at)}</span>
+                        <span className="block text-xs font-semibold" style={{ color: s.color }}>{s.text}</span></>;
+                    })()}</td>
                   <td className="px-3 py-2 text-right">{rowAction(i)}</td>
                 </tr>
               ))}
@@ -439,13 +542,63 @@ const ACTION_COLOR: Record<string, string> = {
   "Uploaded report": C.accent, "Upload undone": C.danger, "Added from report": C.ink3, "Marked worked": C.success, "Worked undone": C.warning,
   "Flagged for duplicate removal": C.danger, "Marked removed in Meditech": C.success, "Removal undone": C.warning,
   "Cleared (no longer in report)": C.ink3, "Back in report": C.warning, "Already worked: skipped": C.ink2,
+  "Carried over (end of day)": C.warning, "Moved back from Carried over": C.ink2, "TAT set": C.accent,
 };
+
+/** Type in a TAT (due date and time) for one or more carried-over Req #s. */
+function TatModal({ ids, items, onClose, onSaved }: {
+  ids: number[] | null; items: api.EmailItem[]; onClose: () => void; onSaved: (n: number) => void;
+}) {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const chosen = ids ? items.filter((i) => ids.includes(i.id)) : [];
+  useEffect(() => {
+    if (!ids) return;
+    const one = chosen.length === 1 ? chosen[0] : null;
+    setValue(one?.tat_at ? toLocalInput(new Date(one.tat_at)) : ""); setErr(null); setBusy(false);
+  }, [ids?.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ids) return null;
+
+  async function save(clear = false) {
+    if (!ids) return;
+    let iso: string | null = null;
+    if (!clear) {
+      const t = new Date(value).getTime();
+      if (!value || !isFinite(t)) return setErr("Type the date and time the result is due.");
+      iso = new Date(t).toISOString();
+    }
+    setBusy(true); setErr(null);
+    try { const n = await api.emailSetTat(ids, iso); onSaved(n); onClose(); } catch (e: any) { setErr(e.message); setBusy(false); }
+  }
+  const shown = new Date(value);
+  return (
+    <Modal open onClose={onClose} title={chosen.length === 1 ? `TAT for Req # ${chosen[0]!.r_number}` : `TAT for ${ids.length} Req #s`}>
+      {chosen.length > 1 && <p className="text-sm text-ink-2 mb-3 num break-words">{chosen.slice(0, 12).map((i) => i.r_number).join(", ")}{chosen.length > 12 ? ` and ${chosen.length - 12} more` : ""}</p>}
+      <label className="block text-sm text-ink-2 mb-3">
+        <span className="block mb-1 font-medium">Due date and time</span>
+        <input type="datetime-local" className={`${inputBase} w-full`} value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+        {value && isFinite(shown.getTime()) && (
+          <span className="block mt-1 text-xs text-ink-3">{shown.toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span>
+        )}
+      </label>
+      {err && <Note tone="err">{err}</Note>}
+      <div className="flex gap-2 justify-end flex-wrap mt-4">
+        {chosen.some((i) => i.tat_at) && <Button tone="quiet" className="mr-auto" onClick={() => save(true)} disabled={busy}>Remove TAT</Button>}
+        <Button tone="quiet" onClick={onClose}>Cancel</Button>
+        <Button tone="primary" onClick={() => save()} disabled={busy}>{busy ? "Saving…" : "Save TAT"}</Button>
+      </div>
+    </Modal>
+  );
+}
 const dayInput = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 function describe(r: api.EmailAuditRow): string {
   const d = r.details || {};
   if (r.action === "Uploaded report")
     return `${d.file ?? ""} (${d.type === "scan" ? "scanned" : "Meditech file"}${d.mode === "partial" ? ", add only" : ""}${d.report_run ? `, run ${d.report_run}` : ""}): ${d.rows} rows, ${d.new} new, ${d.carried_over} already listed, ${d.already_worked != null ? `${d.already_worked} already worked (skipped)` : `${d.flagged} flagged`}, ${d.cleared} cleared`;
+  if (r.action === "TAT set") return d.tat ? `due ${fmtIso(d.tat)}${d.was ? ` (was ${fmtIso(d.was)})` : ""}` : "TAT removed";
+  if (r.action === "Marked worked" && d.tat) return d.late ? `after its TAT (${fmtIso(d.tat)})` : `within its TAT (${fmtIso(d.tat)})`;
   if (r.action === "Already worked: skipped")
     return `worked by ${String(d.worked_by ?? "").split("@")[0]}${d.worked_at ? ` at ${fmtIso(d.worked_at)}` : ""}${d.times_skipped > 1 ? `; skipped ${d.times_skipped} times` : ""}`;
   if (r.action === "Upload undone") return `${d.file ?? ""}, uploaded by ${String(d.uploaded_by ?? "").split("@")[0]} at ${fmtIso(d.uploaded_at)}`;

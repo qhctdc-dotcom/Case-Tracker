@@ -86,7 +86,7 @@ export default function DelaysView({ slices, now, toast }: {
       byReason: byReason.map(([k, v]) => ({ label: k, value: v.length, detail: `${v.length} delays · average ${delayText(mean(v.map((n) => n.delay_minutes)))}` })),
       avgByReason: byReason.map(([k, v]) => ({ label: k, value: Math.round(mean(v.map((n) => n.delay_minutes))), detail: `${v.length} delays` }))
         .sort((a, b) => b.value - a.value),
-      byDept: REPORT_DEPT_ORDER.map((d) => { const v = byDept.find(([k]) => k === d)?.[1] || []; return { label: d, value: v.length, detail: `average ${delayText(mean(v.map((n) => n.delay_minutes)))}` }; }).filter((r) => r.value),
+      byDept: [...REPORT_DEPT_ORDER, ...byDept.map(([k]) => k).filter((k) => !(REPORT_DEPT_ORDER as string[]).includes(k))].map((d) => { const v = byDept.find(([k]) => k === d)?.[1] || []; return { label: d, value: v.length, detail: `average ${delayText(mean(v.map((n) => n.delay_minutes)))}` }; }).filter((r) => r.value),
       byClient: byClient.map(([k, v]) => ({ label: k, value: v.length })),
       byStaff: byStaff.map(([k, v]) => ({ label: k, value: v.length })),
       perDay: days.map((d) => ({ label: d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }), value: perDayMap.get(dayKey(d)) || 0,
@@ -115,7 +115,8 @@ export default function DelaysView({ slices, now, toast }: {
   }
 
   const selected = openId ? all.find((n) => n.id === openId) || null : null;
-  const depts = REPORT_DEPT_ORDER.filter((d) => d !== "Unclassified" || all.some((n) => n.department === d) || slices.some((c) => c.department === d));
+  const depts: string[] = [...REPORT_DEPT_ORDER.filter((d) => d !== "Unclassified" || all.some((n) => n.department === d) || slices.some((c) => c.department === d)),
+    ...new Set(all.map((n) => n.department).filter((d) => !(REPORT_DEPT_ORDER as string[]).includes(d)))];
 
   return (
     <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-5">
@@ -241,7 +242,7 @@ export default function DelaysView({ slices, now, toast }: {
                       </td>
                       <td className="px-3 py-2.5">
                         <span className="flex items-center gap-1.5"><span className="num font-semibold text-ink">{n.patient_id || n.r_number}</span>{n.is_alist && <Badge color={C.alist}>A-List</Badge>}</span>
-                        <span className="flex items-center gap-1.5 text-xs text-ink-2"><Cap dept={n.department as SliceDeptLike} size={11} /> {n.department} · {n.client}</span>
+                        <span className="flex items-center gap-1.5 text-xs text-ink-2">{(REPORT_DEPT_ORDER as string[]).includes(n.department) && <Cap dept={n.department as SliceDeptLike} size={11} />} {n.department} · {n.client}</span>
                       </td>
                       <td className="px-3 py-2.5 max-w-72">
                         <span className="text-ink">{n.reason_category}</span>
