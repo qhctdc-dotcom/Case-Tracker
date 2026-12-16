@@ -518,7 +518,10 @@ const carryErr = (e: Error) => /email_close_day|email_set_tat|email_uncarry|sche
 export const emailCloseDay = () => (call(client().rpc("email_close_day"), "Closing the day") as Promise<number>).catch((e) => { throw carryErr(e); });
 export const emailSetTat = (ids: number[], tat: string | null) =>
   (call(client().rpc("email_set_tat", { p_ids: ids, p_tat: tat }), "Setting TAT") as Promise<number>).catch((e) => { throw carryErr(e); });
-export const emailUncarry = (ids: number[]) => (call(client().rpc("email_uncarry", { p_ids: ids }), "Moving back") as Promise<number>).catch((e) => { throw carryErr(e); });
+export const emailCarry = (ids: number[]) => (call(client().rpc("email_carry", { p_ids: ids }), "Carrying over") as Promise<number>).catch((e: Error) => {
+  throw /email_carry|schema cache/i.test(e.message) ? new Error("Carrying over chosen Req #s isn't set up yet. Ask an admin to run supabase/16_email_carry_selected.sql in the Supabase SQL Editor.") : e;
+});
+export const emailUncarry =(ids: number[]) => (call(client().rpc("email_uncarry", { p_ids: ids }), "Moving back") as Promise<number>).catch((e) => { throw carryErr(e); });
 export const emailUndoWorked =(id: number) => call(client().rpc("email_undo_worked", { p_id: id }), "Undo");
 export const emailMarkRemoved = (ids: number[]) => call(client().rpc("email_mark_removed", { p_ids: ids }), "Marking removed") as Promise<number>;
 export const emailUndoRemoved = (id: number) => call(client().rpc("email_undo_removed", { p_id: id }), "Undo");

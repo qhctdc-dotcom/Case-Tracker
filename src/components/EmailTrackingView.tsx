@@ -178,6 +178,13 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
     try { const n = await api.emailCloseDay(); toast(`${n} carried over. Now set their TATs.`); setTab("carried"); await load(); } catch (e: any) { toast(e.message, "err"); }
   }
   const [tatFor, setTatFor] = useState<number[] | null>(null);
+  async function carry(ids: number[]) {
+    try {
+      const n = await api.emailCarry(ids);
+      toast(`${n} Req #${n === 1 ? "" : "s"} carried over. Set ${n === 1 ? "its TAT" : "their TATs"} on the Carried over tab.`);
+      setSel({}); await load();
+    } catch (e: any) { toast(e.message, "err"); }
+  }
   async function uncarry(ids: number[]) {
     if (!confirm(`Move ${ids.length} Req # back to To work / Pending? Any TAT set on ${ids.length === 1 ? "it" : "them"} is removed.`)) return;
     try { const n = await api.emailUncarry(ids); toast(`${n} moved back.`); setSel({}); await load(); } catch (e: any) { toast(e.message, "err"); }
@@ -267,16 +274,28 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
 
       {tab === "work" && (
         <ItemTable items={lists.work} sel={sel} setSel={setSel} latestBatch={latest?.id ?? null} mode="work"
-          bulk={selected.length > 0 && <Button tone="primary" onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>}
-          rowAction={(i) => <Button onClick={() => markWorked([i.id])}>Worked</Button>}
+          bulk={selected.length > 0 && <>
+            <Button tone="primary" onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>
+            <Button onClick={() => carry(selected)}>Carry over {selected.length}</Button>
+          </>}
+          rowAction={(i) => <span className="inline-flex gap-1.5 justify-end">
+            <Button tone="quiet" onClick={() => carry([i.id])} title="Move to Carried over to give it a TAT">Carry over</Button>
+            <Button onClick={() => markWorked([i.id])}>Worked</Button>
+          </span>}
           empty={lists.pending.length ? `Today's list is done. ${lists.pending.length} pending from earlier lists: see the Pending tab.` : "Nothing waiting. Upload today's report to see what needs working."} />
       )}
       {tab === "pending" && (
         <>
           <Note tone="warn">Requisitions from <b>earlier lists</b> that have not been worked yet, oldest first, with the date of the list and who uploaded it. Each one leaves this tab as soon as it is marked worked.</Note>
           <ItemTable items={lists.pending} sel={sel} setSel={setSel} latestBatch={latestId} mode="pending" batchMap={batchMap}
-            bulk={selected.length > 0 && <Button tone="primary" onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>}
-            rowAction={(i) => <Button onClick={() => markWorked([i.id])}>Worked</Button>}
+            bulk={selected.length > 0 && <>
+            <Button tone="primary" onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>
+            <Button onClick={() => carry(selected)}>Carry over {selected.length}</Button>
+          </>}
+            rowAction={(i) => <span className="inline-flex gap-1.5 justify-end">
+            <Button tone="quiet" onClick={() => carry([i.id])} title="Move to Carried over to give it a TAT">Carry over</Button>
+            <Button onClick={() => markWorked([i.id])}>Worked</Button>
+          </span>}
             empty="Nothing pending from earlier lists." />
         </>
       )}
