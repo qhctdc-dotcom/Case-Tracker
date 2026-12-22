@@ -77,7 +77,7 @@ export default function ReceptionView({ toast }: { toast: (m: string, t?: "ok" |
     setCode("");
     try {
       const r = await api.receiveSample(v);
-      const who = r.collected_by ? r.collected_by.split("@")[0] : "";
+      const who = api.personName(r.collected_by);
       if (r.result === "received") {
         setFeedback({ tone: "ok", sampleId: r.sample_id, title: `Received ${r.barcode}`,
           detail: `From ${r.centre || "unknown centre"}${who ? `, collected by ${who}` : ""} at ${fmtTime(r.collected_at)}. In transit ${formatMinutes(r.transit_minutes || 0)}.` });
@@ -133,10 +133,10 @@ export default function ReceptionView({ toast }: { toast: (m: string, t?: "ok" |
 
   function exportCsv() {
     if (!view) return;
-    const rows = [["Barcode", "R#", "Centre", "Collected by", "Collected", "Received by", "Received by (email)", "Received", "Transit (min)", "Flag"].join(",")];
+    const rows = [["Barcode", "R#", "Centre", "Collected by", "Collected by (email)", "Collected", "Received by", "Received by (email)", "Received", "Transit (min)", "Flag"].join(",")];
     [...view.inTransit, ...view.receivedToday].forEach((s) => {
       const tr = s.collected_at && s.received_at ? Math.round((+new Date(s.received_at) - +new Date(s.collected_at)) / 60000) : "";
-      rows.push([s.barcode, s.r_number || "", csvCell(centreName(s.centre_id)), s.collected_by || "", fmtIso(s.collected_at),
+      rows.push([s.barcode, s.r_number || "", csvCell(centreName(s.centre_id)), csvCell(api.personName(s.collected_by)), s.collected_by || "", fmtIso(s.collected_at),
         csvCell(s.received_at ? api.receiverName(s) : ""), s.received_by || "", fmtIso(s.received_at), tr, s.source === "reception" ? "Not logged by courier" : !s.received_at ? "In transit" : ""].join(","));
     });
     downloadFile(`sample_transport_${stamp()}.csv`, rows.join("\n"), "text/csv;charset=utf-8;");
@@ -221,7 +221,7 @@ export default function ReceptionView({ toast }: { toast: (m: string, t?: "ok" |
                         {run?.is_emergency && run.emergency_reason && <span className="block text-sm font-normal text-ink-2">{run.emergency_reason}</span>}
                       </span>
                       <span className="text-sm text-ink-2">
-                        {run ? `${run.courier_email.split("@")[0]}, ` : ""}
+                        {run ? `${api.personName(run.courier_email)}, ` : ""}
                         {run?.handed_over_at ? `handed over ${fmtTime(run.handed_over_at)}` : "still collecting"}
                       </span>
                     </div>
@@ -262,7 +262,7 @@ export default function ReceptionView({ toast }: { toast: (m: string, t?: "ok" |
                           <span className="num text-ink">{s.barcode}</span>
                           {s.source === "reception" && <span className="ml-2"><Badge color={C.warning}>Not logged by courier</Badge></span>}
                           <span className="block text-xs text-ink-3">
-                            {s.source === "courier" ? `${centreName(s.centre_id)}, ${(s.collected_by || "").split("@")[0]}` : "No collection record"}
+                            {s.source === "courier" ? `${centreName(s.centre_id)}, ${api.personName(s.collected_by)}` : "No collection record"}
                           </span>
                         </span>
                         <span className="text-right shrink-0">

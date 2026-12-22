@@ -12,7 +12,14 @@ const PER_PAGE = 6;
 const ROTATE_MS = 12000;
 const pad = (n: number) => String(n).padStart(2, "0");
 const hhmm = (iso: string | null) => { if (!iso) return ""; const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const firstName = (email: string | null) => { const n = (email || "").split("@")[0]!.split(/[._-]/)[0] || ""; return n.charAt(0).toUpperCase() + n.slice(1); };
+// Full name from the Staff list; if there is none, the first name taken from the email
+const courierName = (email: string | null) => {
+  const full = api.personName(email);
+  const start = (email || "").toLowerCase().split("@")[0]!;
+  if (full && full !== start) return full;
+  const n = start.split(/[._-]/)[0] || "";
+  return n.charAt(0).toUpperCase() + n.slice(1);
+};
 
 export default function WallDisplay({ onSignOut }: { onSignOut: () => void }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.loadTransport>> | null>(null);
@@ -163,7 +170,7 @@ export default function WallDisplay({ onSignOut }: { onSignOut: () => void }) {
                         return (
                           <div key={String(r.id)}>
                             <div style={{ display: "flex", justifyContent: "space-between", fontSize: fs(1.05), gap: "0.6vw" }}>
-                              <span style={{ color: T.ink }}>{r.emergency && <b style={{ color: T.emg }}>Emergency · </b>}{firstName(r.run?.courier_email ?? r.items[0]!.collected_by)} <span style={{ color: T.ink3 }}>· {r.items.length} tube{r.items.length === 1 ? "" : "s"}, from {hhmm(new Date(Math.min(...r.items.map((x) => new Date(x.collected_at || Date.now()).getTime()))).toISOString())}</span></span>
+                              <span style={{ color: T.ink }}>{r.emergency && <b style={{ color: T.emg }}>Emergency · </b>}{courierName(r.run?.courier_email ?? r.items[0]!.collected_by)} <span style={{ color: T.ink3 }}>· {r.items.length} tube{r.items.length === 1 ? "" : "s"}, from {hhmm(new Date(Math.min(...r.items.map((x) => new Date(x.collected_at || Date.now()).getTime()))).toISOString())}</span></span>
                               <span style={{ color: col, fontWeight: 700, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{formatMinutes(r.age)}</span>
                             </div>
                             <div style={{ height: "0.45vw", background: T.line, borderRadius: "1vw", overflow: "hidden", marginTop: "0.25vw" }}>

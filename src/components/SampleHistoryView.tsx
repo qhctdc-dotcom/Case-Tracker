@@ -14,7 +14,7 @@ export function auditDetails(r: api.SampleAuditRow) {
   const d = r.details || {};
   const bits: string[] = [];
   if (d.centre) bits.push(`from ${d.centre}`);
-  if (r.action === "Received" && d.collected_by) bits.push(`collected by ${String(d.collected_by).split("@")[0]}`);
+  if (r.action === "Received" && d.collected_by) bits.push(`collected by ${api.personName(String(d.collected_by))}`);
   if (d.transit_minutes != null) bits.push(`${formatMinutes(Number(d.transit_minutes))} in transit`);
   if (d.was_received_at) bits.push(`had been received by ${d.was_received_by_name || String(d.was_received_by || "").split("@")[0]} at ${fmtIso(d.was_received_at)}`);
   if (d.backfilled) bits.push("recorded before history was switched on");

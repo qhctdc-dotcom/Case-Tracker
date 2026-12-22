@@ -24,7 +24,7 @@ export default function PhotoReview({ retentionDays }: { retentionDays: number }
   useEffect(() => { load(); }, [load]);
 
   const centreName = (id: number | null) => data?.centres.find((c) => c.id === id)?.name || "Unknown centre";
-  const who = (e: string | null) => (e || "").split("@")[0];
+  const who = (e: string | null) => api.personName(e);
 
   const shown = useMemo(() => {
     if (!data) return [];
@@ -154,7 +154,7 @@ function PhotoViewer({ photo, centre, index, total, onClose, onPrev, onNext }: {
         <div className="flex items-start justify-between gap-3 mb-3">
           <div>
             <p className="font-semibold text-ink">{centre}</p>
-            <p className="text-sm text-ink-2">{(photo.courier || "").split("@")[0]}, <span className="num">{fmtIso(photo.takenAt)}</span></p>
+            <p className="text-sm text-ink-2">{api.personName(photo.courier)}, <span className="num">{fmtIso(photo.takenAt)}</span></p>
           </div>
           <button onClick={onClose} aria-label="Close" className="text-ink-3 hover:text-ink text-2xl leading-none cursor-pointer px-1">×</button>
         </div>

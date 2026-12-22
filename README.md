@@ -438,7 +438,7 @@ Open the Render address. Because nobody exists yet, the app shows **Create the f
 
 ### 5. Upgrading an existing installation
 
-1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql`, `13_delay_notes.sql`, `14_email_skip_worked.sql`, `15_email_carry_over.sql` and `16_email_carry_selected.sql` not yet run, in that order, in the SQL Editor.
+1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql`, `13_delay_notes.sql`, `14_email_skip_worked.sql`, `15_email_carry_over.sql`, `16_email_carry_selected.sql` and `17_staff_names.sql` not yet run, in that order, in the SQL Editor.
 2. Redeploy the `manage-staff` Edge Function with the current `supabase/functions/manage-staff/index.ts` (it adds the Courier role and photo clean-up). Keep **Verify JWT** off.
 3. Push the updated code to GitHub so Render redeploys.
 
@@ -523,6 +523,7 @@ supabase/
   14_email_skip_worked.sql     Email tracking: already-worked Req #s in a new report are skipped, not flagged
   15_email_carry_over.sql      Email tracking: Close the day, Carried over tab with a TAT per Req #
   16_email_carry_selected.sql  Email tracking: carry over chosen Req #s from To work / Pending
+  17_staff_names.sql        Samples and wall display: show couriers by full name instead of the start of their email
   10_load_routes.sql        Loads 11 courier routes, 98 route sites and 29 branches/depots (safe to re-run)
   functions/manage-staff/index.ts   Edge Function for staff accounts
   optional_add_staff_by_sql.sql     Manual alternative to the Staff tab

@@ -164,6 +164,24 @@ export interface SampleRow {
 /** Who received a sample: their name at the time of the scan, else the start of their email. */
 export const receiverName = (s: { received_by?: string | null; received_by_name?: string | null }) =>
   s.received_by_name || (s.received_by || "").split("@")[0] || "";
+
+// Full names from the Staff list, by email (17_staff_names.sql). Read again at most
+// every 10 minutes. Until that file has been run this stays empty and people show as the start of their email.
+let staffNames = new Map<string, string>();
+let staffNamesAt = 0;
+async function loadStaffNames() {
+  if (Date.now() - staffNamesAt < 600e3) return;
+  staffNamesAt = Date.now();
+  try {
+    const rows = await call(client().rpc("staff_names"), "Names") as { email: string; name: string }[];
+    staffNames = new Map(rows.map((r) => [r.email.toLowerCase(), r.name]));
+  } catch { /* keep what we have */ }
+}
+/** A courier or staff member's full name, else the start of their email. */
+export const personName = (email: string | null | undefined) => {
+  const e = (email || "").toLowerCase();
+  return staffNames.get(e) || e.split("@")[0] || "";
+};
 export interface TransportSettings { photoRetentionDays: number; transitAlertMinutes: number }
 export interface ReceiveResult {
   result: "received" | "already_received" | "not_logged_by_courier";
@@ -194,7 +212,10 @@ const auditError = (error: { message: string; code?: string }) => new Error(/sam
 
 /** Permanent receipt history for one barcode, oldest first. */
 export async function loadSampleHistory(barcode: string): Promise<SampleAuditRow[]> {
-  const { data, error } = await client().from("sample_audit").select("*").eq("barcode", barcode).order("at").order("id").limit(500);
+  const [{ data, error }] = await Promise.all([
+    client().from("sample_audit").select("*").eq("barcode", barcode).order("at").order("id").limit(500),
+    loadStaffNames(),
+  ]);
   if (error) throw auditError(error);
   return data as SampleAuditRow[];
 }
@@ -204,6 +225,7 @@ export async function loadSampleAudit(days: number): Promise<{ rows: SampleAudit
   const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - (days - 1));
   const rows: SampleAuditRow[] = [];
   const size = 1000, max = 10000;
+  await loadStaffNames();
   for (let from = 0; from < max; from += size) {
     const { data, error } = await client().from("sample_audit").select("*").gte("at", since.toISOString())
       .order("at", { ascending: false }).order("id", { ascending: false }).range(from, from + size - 1);
@@ -231,6 +253,7 @@ export async function loadTransport(hours = 36) {
     call(client().from("courier_runs").select("*").or(`handed_over_at.is.null,started_at.gte.${since}`).order("id", { ascending: false }).limit(500), "Runs"),
     loadCentres(),
     loadTransportSettings(),
+    loadStaffNames(),
   ]);
   return { samples: samples as SampleRow[], runs: runs as CourierRun[], centres, settings };
 }
@@ -352,6 +375,7 @@ export async function loadPickupPhotos(days: number) {
       .gte("collected_at", since).order("collected_at", { ascending: false }).limit(3000), "Photos"),
     call(client().from("courier_runs").select("*").gte("started_at", new Date(Date.now() - (days + 1) * 86400e3).toISOString()).order("id", { ascending: false }).limit(1000), "Runs") as Promise<CourierRun[]>,
     loadCentres(),
+    loadStaffNames(),
   ]);
   const byPath = new Map<string, PickupPhoto>();
   for (const s of samples) {
