@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../lib/api";
 import { EMAIL_ACCOUNT_LABEL, readReport, type ParsedReport, type ReportRow } from "../lib/emailReport";
-import { fmtIso, toLocalInput, type Slice } from "../lib/tracker";
+import { fmtIso, type Slice } from "../lib/tracker";
 import { Badge, Button, C, Modal, Note, Stat, csvCell, downloadFile, inputBase, stamp, tint } from "./ui";
 import { DelayNoteModal, DelayStatusBadge, delayText } from "./DelayNote";
 
@@ -17,13 +17,67 @@ function tatState(tat: string | null | undefined, now: number): { text: string; 
   if (m < 0) return { text: `${f(m)} overdue`, color: C.danger, over: true };
   return { text: `${f(m)} left`, color: m <= 60 ? C.warning : C.ink2, over: false };
 }
+/** The TAT that counts now: the soonest one not yet ticked. Null when there is none, or every one is ticked. */
+const dueTat = (i: api.EmailItem) => api.emailTats(i).filter((t) => !t.done_at).map((t) => t.at).sort((a, b) => +new Date(a) - +new Date(b))[0] ?? null;
+const after = (a: string, b: string) => +new Date(a) > +new Date(b);
+/** Was any TAT passed before it was ticked (or, if never ticked, before the Req # was worked)? */
+const workedLate = (i: api.EmailItem) => !!i.worked_at && api.emailTats(i).some((t) => after(t.done_at || i.worked_at!, t.at));
+
+/** Reads a pasted or typed due date and time. The day comes first:
+    "24/12/2026 14:30", "24/12/26 1430", "24-Dec-2026 2:30 pm", "2026-12-24 14:30", "24/12 14:30".
+    No year means this year (next year if that day is long past); no time means the end of that day. */
+function parseTat(raw: string, today = new Date()): { date: Date; noTime: boolean } | null {
+  let s = raw.trim().replace(/\s+/g, " ");
+  if (!s) return null;
+  // Month names to numbers: "24 Dec 2026", "24-Dec-26", "Dec 24, 2026"
+  const mon = "(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
+  const monthNo = (m: string) => ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m.slice(0, 3).toLowerCase()) + 1;
+  s = s.replace(new RegExp(`(\\d{1,2})(?:st|nd|rd|th)?[\\s\\-/.]*${mon}[\\s\\-/.,]*(20\\d{2}|\\d{2}(?![:\\d]))?`, "i"),
+      (_x, d: string, m: string, y?: string) => `${d}/${monthNo(m)}${y ? `/${y}` : ""} `)
+    .replace(new RegExp(`${mon}\\s*(\\d{1,2})(?:st|nd|rd|th)?,?\\s*(20\\d{2})?`, "i"),
+      (_x, m: string, d: string, y?: string) => `${d}/${monthNo(m)}${y ? `/${y}` : ""} `);
+  // "5pm" to "5:00 pm"
+  s = s.replace(/(^|[^:\d])(\d{1,2})\s*([ap])\.?m\b/gi, "$1$2:00 $3m");
+
+  let h = 0, mi = 0, hasTime = false;
+  const tm = s.match(/(\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (tm) { h = Number(tm[1]); mi = Number(tm[2]); hasTime = true; s = s.replace(tm[0], " "); }
+  const pm = /\bp\.?m\b/i.test(s), am = /\ba\.?m\b/i.test(s);
+  const nums = s.match(/\d+/g) || [];
+  // A time typed without a colon: "24/12/26 1430"
+  if (!hasTime && nums.length >= 3) {
+    const last = nums[nums.length - 1]!, v = Number(last);
+    const looksTime = last.length >= 3 && last.length <= 4 && Math.floor(v / 100) <= 23 && v % 100 <= 59;
+    if (looksTime && (nums.length >= 4 || !/^20\d\d$/.test(last))) { h = Math.floor(v / 100); mi = v % 100; hasTime = true; nums.pop(); }
+  }
+  if (nums.length < 2 || nums.length > 3) return null;
+  let d: number, m: number, y: number | null;
+  if (nums[0]!.length === 4) {
+    if (nums.length < 3) return null;
+    y = Number(nums[0]); m = Number(nums[1]); d = Number(nums[2]);
+  } else {
+    d = Number(nums[0]); m = Number(nums[1]); y = nums[2] != null ? Number(nums[2]) : null;
+    if (m > 12 && d <= 12) [d, m] = [m, d];
+  }
+  if (y != null && y < 100) y += 2000;
+  if (pm && h < 12) h += 12;
+  if (am && h === 12) h = 0;
+  if (!hasTime) { h = 23; mi = 59; }
+  if (!d || !m || m > 12 || d > 31 || h > 23 || mi > 59 || (y != null && (y < 2020 || y > 2100))) return null;
+  const make = (year: number) => new Date(year, m - 1, d, h, mi);
+  let date = make(y ?? today.getFullYear());
+  if (y == null && today.getTime() - date.getTime() > 180 * 86400e3) date = make(today.getFullYear() + 1);
+  if (isNaN(date.getTime()) || date.getDate() !== d) return null;
+  return { date, noTime: !hasTime };
+}
 const EMAIL_DEPT = "Email";
 /** The shape the delay-reason form expects, for a carried-over Email Req #. */
 function emailAsSlice(i: api.EmailItem): Slice {
+  const tat = dueTat(i) || i.tat_at;
   return {
     id: `${i.r_number}__${EMAIL_DEPT}`, rNumber: i.r_number, patientId: i.r_number, clientRaw: "", clientDisplay: EMAIL_ACCOUNT_LABEL,
     isAlist: false, department: EMAIL_DEPT as Slice["department"], pair: "Heme-Micro" as Slice["pair"], tests: [], pendingTests: "",
-    reportDate: fmtIso(i.tat_at), reportDateTime: i.tat_at || new Date().toISOString(), status: "Pending",
+    reportDate: fmtIso(tat), reportDateTime: tat || new Date().toISOString(), status: "Pending",
     lastSeen: new Date().toISOString(), dateAdded: i.carried_at || null, completedAt: null,
   };
 }
@@ -189,7 +243,14 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
     if (!confirm(`Move ${ids.length} Req # back to To work / Pending? Any TAT set on ${ids.length === 1 ? "it" : "them"} is removed.`)) return;
     try { const n = await api.emailUncarry(ids); toast(`${n} moved back.`); setSel({}); await load(); } catch (e: any) { toast(e.message, "err"); }
   }
-  const carriedOver = lists.carried.filter((i) => tatState(i.tat_at, now)?.over).length;
+  async function tatDone(i: api.EmailItem, t: api.EmailTat, done: boolean) {
+    try {
+      await api.emailTatDone(i.id, t.at, done);
+      if (done && api.emailTats(i).every((x) => x.at === t.at || x.done_at)) toast(`Every TAT for Req # ${i.r_number} is ticked. Press Worked to finish it.`);
+      await load();
+    } catch (e: any) { toast(e.message, "err"); }
+  }
+  const carriedOver = lists.carried.filter((i) => tatState(dueTat(i), now)?.over).length;
   const noTat = lists.carried.filter((i) => !i.tat_at).length;
 
   // Delay reasons for overdue carried-over Req #s (same notes as the Tracker, department "Email")
@@ -212,14 +273,14 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
   }
   function exportCsv(which: ListKey) {
     const rows = [["Req #", "Acc #", "Collected", "Entered", "First uploaded", "Uploaded by", "Days pending", "Status", "Flagged for removal", "Times flagged", "Worked by", "Worked at", "Removed by", "Removed at",
-      "Carried over", "Carried over by", "TAT", "TAT set by", "TAT status", "Delay reason"].join(",")];
+      "Carried over", "Carried over by", "TAT(s)", "TAT set by", "TAT status", "Delay reason"].join(",")];
     lists[which].forEach((i) => {
       const b = i.first_batch_id != null ? batchMap.get(i.first_batch_id) : undefined;
       rows.push([i.r_number, i.acc_number || "", i.collection || "", i.entered || "", fmtIso(b?.uploaded_at), csvCell(b?.uploaded_by),
         i.status === "open" && b ? daysSince(b.uploaded_at) : "", i.status, i.duplicate_flag ? "Yes" : "",
         i.times_flagged, csvCell(i.worked_by), fmtIso(i.worked_at), csvCell(i.removed_by), fmtIso(i.removed_at),
-        fmtIso(i.carried_at), csvCell(i.carried_by), fmtIso(i.tat_at), csvCell(i.tat_set_by),
-        csvCell(i.tat_at ? (i.status === "open" ? tatState(i.tat_at, now)!.text : i.worked_at ? (i.worked_at > i.tat_at ? "Worked late" : "Worked on time") : "") : i.carried_at ? "No TAT yet" : ""),
+        fmtIso(i.carried_at), csvCell(i.carried_by), csvCell(api.emailTats(i).map((t) => fmtIso(t.at) + (t.done_at ? ` (worked ${fmtIso(t.done_at)})` : "")).join("; ")), csvCell(i.tat_set_by),
+        csvCell(i.tat_at ? (i.status === "open" ? (tatState(dueTat(i), now)?.text ?? "Every TAT ticked") : i.worked_at ? (workedLate(i) ? "Worked late" : "Worked on time") : "") : i.carried_at ? "No TAT yet" : ""),
         csvCell(notes[i.r_number]?.reason_category || "")].join(","));
     });
     downloadFile(`email_tracking_${which}_${stamp()}.csv`, rows.join("\n"), "text/csv;charset=utf-8;");
@@ -300,20 +361,20 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
         </>
       )}
       <TatModal ids={tatFor} items={data?.items || []} onClose={() => setTatFor(null)}
-        onSaved={async (n) => { toast(`TAT set for ${n} Req #${n === 1 ? "" : "s"}.`); setSel({}); await load(); }} />
+        onSaved={async (n) => { toast(`TAT saved for ${n} Req #${n === 1 ? "" : "s"}.`); setSel({}); await load(); }} />
       <DelayNoteModal c={delayItem ? emailAsSlice(delayItem) : null} note={delayItem ? notes[delayItem.r_number] || null : null} now={now}
         onClose={() => setDelayItem(null)} onSaved={(m) => toast(m)} />
       {tab === "carried" && (
         <>
-          <Note tone="info">Req #s still not worked when the day was closed. <b>Type in a TAT</b> for each one (tick several to set them together). Each shows time left or how long it is overdue, and leaves this tab when it is marked worked. Overdue ones can be given a delay reason, which admins see on the Delays page.</Note>
-          <ItemTable items={lists.carried} sel={sel} setSel={setSel} latestBatch={latestId} mode="carried" now={now} notes={notes}
+          <Note tone="info">Req #s still not worked when the day was closed. <b>Paste or type a TAT</b> for each one (tick several to set them together). A Req # with tests due at different times can have <b>more than one TAT</b>: tick each TAT as it is worked. Each shows time left or how long it is overdue, and the Req # leaves this tab when it is marked worked. Overdue ones can be given a delay reason, which admins see on the Delays page.</Note>
+          <ItemTable items={lists.carried} sel={sel} setSel={setSel} latestBatch={latestId} mode="carried" now={now} notes={notes} onTatDone={tatDone}
             bulk={selected.length > 0 && <>
               <Button tone="primary" onClick={() => setTatFor(selected)}>Set TAT for {selected.length}</Button>
               <Button onClick={() => markWorked(selected)}>Mark {selected.length} as worked</Button>
               <Button tone="quiet" onClick={() => uncarry(selected)}>Move back</Button>
             </>}
             rowAction={(i) => <span className="inline-flex gap-1.5 flex-wrap justify-end">
-              {tatState(i.tat_at, now)?.over && (notes[i.r_number]
+              {tatState(dueTat(i), now)?.over && (notes[i.r_number]
                 ? <button className="text-left cursor-pointer" onClick={() => setDelayItem(i)} title={notes[i.r_number].reason}>
                     <span className="block text-xs text-ink">{notes[i.r_number].reason_category}</span>
                     <span className="flex gap-1 items-center"><span className="num text-xs text-ink-2">+{delayText(notes[i.r_number].delay_minutes)}</span><DelayStatusBadge s={notes[i.r_number].status} /></span>
@@ -480,7 +541,8 @@ export default function EmailTrackingView({ toast, isAdmin }: { toast: (m: strin
 
 const daysSince = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86400e3));
 
-function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBatch, batchMap, now = Date.now() }: {
+function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBatch, batchMap, now = Date.now(), onTatDone }: {
+  onTatDone?: (i: api.EmailItem, t: api.EmailTat, done: boolean) => void;
   items: api.EmailItem[]; sel: Record<number, boolean>; setSel: (s: Record<number, boolean>) => void; mode: "work" | "pending" | "carried" | "flagged" | "worked";
   batchMap?: Map<number, api.EmailBatch>; now?: number; notes?: Record<string, api.DelayNote>;
   bulk?: React.ReactNode; rowAction: (i: api.EmailItem) => React.ReactNode; empty: string; latestBatch: number | null;
@@ -509,7 +571,7 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
             <tbody>
               {items.map((i) => (
                 <tr key={i.id} className="border-t" style={{ borderColor: C.line, background: sel[i.id] ? tint(C.accent, 7) : undefined,
-                  boxShadow: mode === "carried" && tatState(i.tat_at, now)?.over ? `inset 4px 0 0 ${C.danger}` : undefined }}>
+                  boxShadow: mode === "carried" && tatState(dueTat(i), now)?.over ? `inset 4px 0 0 ${C.danger}` : undefined }}>
                   {selectable && <td className="px-4 py-2"><input type="checkbox" className="w-4 h-4" checked={!!sel[i.id]} onChange={(e) => setSel({ ...sel, [i.id]: e.target.checked })} aria-label={`Select ${i.r_number}`} /></td>}
                   <td className="px-3 py-2 num font-semibold text-ink">{i.r_number}</td>
                   <td className="px-3 py-2 num text-ink-2">{i.acc_number}</td>
@@ -529,21 +591,45 @@ function ItemTable({ items, sel, setSel, mode, bulk, rowAction, empty, latestBat
                       ? <>Duplicate removed by {(i.removed_by || "").split("@")[0]}, <span className="num">{fmtIso(i.removed_at)}</span></>
                       : <>Worked by {(i.worked_by || "").split("@")[0]}, <span className="num">{fmtIso(i.worked_at)}</span></>)}
                     {mode === "carried" && <><span className="num">{fmtIso(i.carried_at)}</span> <span className="text-xs text-ink-3">by {(i.carried_by || "").split("@")[0]}</span></>}
-                    {mode === "worked" && i.tat_at && i.worked_at && (
-                      <span className="block text-xs" style={{ color: i.worked_at > i.tat_at ? C.danger : C.success }}>
-                        {i.worked_at > i.tat_at ? "Worked after its TAT" : "Worked within its TAT"} (<span className="num">{fmtIso(i.tat_at)}</span>)
-                      </span>
-                    )}
+                    {mode === "worked" && i.tat_at && i.worked_at && (() => {
+                      const tats = api.emailTats(i), late = workedLate(i);
+                      return (
+                        <span className="block text-xs" style={{ color: late ? C.danger : C.success }}>
+                          {late ? (tats.length > 1 ? "Worked after a TAT" : "Worked after its TAT") : `Worked within its TAT${tats.length > 1 ? "s" : ""}`} (<span className="num">{tats.map((t) => fmtIso(t.at)).join(", ")}</span>)
+                        </span>
+                      );
+                    })()}
                     {mode === "worked" && !!i.times_skipped && (
                       <span className="block text-xs text-ink-3">Skipped in {i.times_skipped} later {i.times_skipped === 1 ? "report" : "reports"}, last <span className="num">{fmtIso(i.last_skipped_at)}</span></span>
                     )}
                   </td>
                   <td className="px-3 py-2 text-ink-2">{mode === "pending" && (() => { const b = i.first_batch_id != null ? batchMap?.get(i.first_batch_id) : undefined; return b ? b.uploaded_by.split("@")[0] : ""; })()}{mode === "flagged" && <>{i.times_flagged > 1 ? <Badge color={C.danger}>{i.times_flagged}× flagged</Badge> : "Since"} <span className="num">{fmtIso(i.flagged_at)}</span></>}
                     {mode === "carried" && (() => {
-                      const s = tatState(i.tat_at, now);
-                      if (!s) return <Badge color={C.warning}>No TAT yet</Badge>;
-                      return <><span className="num text-ink">{fmtIso(i.tat_at)}</span>
-                        <span className="block text-xs font-semibold" style={{ color: s.color }}>{s.text}</span></>;
+                      const tats = api.emailTats(i);
+                      if (!tats.length) return <Badge color={C.warning}>No TAT yet</Badge>;
+                      // One line per TAT. With several, each has a tick box for when that part is worked.
+                      return (
+                        <ul className="space-y-1.5">
+                          {tats.map((t) => {
+                            const s = tatState(t.at, now)!;
+                            const late = !!t.done_at && after(t.done_at, t.at);
+                            return (
+                              <li key={t.at} className="flex items-start gap-2">
+                                {tats.length > 1 && onTatDone && (
+                                  <input type="checkbox" className="w-4 h-4 mt-0.5 cursor-pointer" checked={!!t.done_at} onChange={(e) => onTatDone(i, t, e.target.checked)}
+                                    title="Tick when the results due at this TAT have been worked" aria-label={`TAT ${fmtIso(t.at)} of ${i.r_number} worked`} />
+                                )}
+                                <span>
+                                  <span className="num" style={{ color: t.done_at ? C.ink3 : C.ink, textDecoration: t.done_at ? "line-through" : undefined }}>{fmtIso(t.at)}</span>
+                                  <span className="block text-xs font-semibold" style={{ color: t.done_at ? (late ? C.danger : C.success) : s.color }}>
+                                    {t.done_at ? `Worked ${fmtIso(t.done_at)}${late ? " (late)" : ""}` : s.text}
+                                  </span>
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      );
                     })()}</td>
                   <td className="px-3 py-2 text-right">{rowAction(i)}</td>
                 </tr>
@@ -562,45 +648,65 @@ const ACTION_COLOR: Record<string, string> = {
   "Flagged for duplicate removal": C.danger, "Marked removed in Meditech": C.success, "Removal undone": C.warning,
   "Cleared (no longer in report)": C.ink3, "Back in report": C.warning, "Already worked: skipped": C.ink2,
   "Carried over (end of day)": C.warning, "Moved back from Carried over": C.ink2, "TAT set": C.accent,
+  "TAT worked": C.success, "TAT worked undone": C.warning,
 };
 
-/** Type in a TAT (due date and time) for one or more carried-over Req #s. */
+/** Paste or type the TATs (due dates and times, one per line) for one or more carried-over Req #s. */
 function TatModal({ ids, items, onClose, onSaved }: {
   ids: number[] | null; items: api.EmailItem[]; onClose: () => void; onSaved: (n: number) => void;
 }) {
-  const [value, setValue] = useState("");
+  // A plain text box, so a date copied from Meditech (or anywhere) can be pasted straight in. One TAT per line.
+  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const chosen = ids ? items.filter((i) => ids.includes(i.id)) : [];
   useEffect(() => {
     if (!ids) return;
     const one = chosen.length === 1 ? chosen[0] : null;
-    setValue(one?.tat_at ? toLocalInput(new Date(one.tat_at)) : ""); setErr(null); setBusy(false);
+    setText(one ? api.emailTats(one).map((t) => fmtIso(t.at)).join("\n") : ""); setErr(null); setBusy(false);
   }, [ids?.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!ids) return null;
 
+  const lines = text.split(/[\n;]+/).map((l) => l.trim()).filter(Boolean).map((line) => ({ line, tat: parseTat(line) }));
+  const unread = lines.filter((l) => !l.tat).length;
+  const isos = [...new Set(lines.flatMap((l) => (l.tat ? [l.tat.date.toISOString()] : [])))].sort();
+
   async function save(clear = false) {
     if (!ids) return;
-    let iso: string | null = null;
     if (!clear) {
-      const t = new Date(value).getTime();
-      if (!value || !isFinite(t)) return setErr("Type the date and time the result is due.");
-      iso = new Date(t).toISOString();
+      if (!lines.length) return setErr("Paste or type the date and time the result is due.");
+      if (unread) return setErr(`${unread} line${unread === 1 ? "" : "s"} can't be read as a date. Correct ${unread === 1 ? "it" : "them"}, for example 24/12/2026 14:30.`);
+      if (isos.length > 12) return setErr("At most 12 TATs for one Req #.");
     }
     setBusy(true); setErr(null);
-    try { const n = await api.emailSetTat(ids, iso); onSaved(n); onClose(); } catch (e: any) { setErr(e.message); setBusy(false); }
+    try { const n = await api.emailSetTats(ids, clear ? [] : isos); onSaved(n); onClose(); } catch (e: any) { setErr(e.message); setBusy(false); }
   }
-  const shown = new Date(value);
   return (
     <Modal open onClose={onClose} title={chosen.length === 1 ? `TAT for Req # ${chosen[0]!.r_number}` : `TAT for ${ids.length} Req #s`}>
       {chosen.length > 1 && <p className="text-sm text-ink-2 mb-3 num break-words">{chosen.slice(0, 12).map((i) => i.r_number).join(", ")}{chosen.length > 12 ? ` and ${chosen.length - 12} more` : ""}</p>}
+      {chosen.length > 1 && chosen.some((i) => i.tat_at) && <Note tone="warn">This replaces the TATs already set on these Req #s.</Note>}
       <label className="block text-sm text-ink-2 mb-3">
         <span className="block mb-1 font-medium">Due date and time</span>
-        <input type="datetime-local" className={`${inputBase} w-full`} value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
-        {value && isFinite(shown.getTime()) && (
-          <span className="block mt-1 text-xs text-ink-3">{shown.toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })}</span>
-        )}
+        <textarea className={`${inputBase} w-full num`} rows={3} value={text} onChange={(e) => { setText(e.target.value); setErr(null); }} autoFocus
+          placeholder="24/12/2026 14:30" spellCheck={false} />
+        <span className="block mt-1 text-xs text-ink-3">Paste or type it, day first: 24/12/2026 14:30, 24/12/26 1430 or 24 Dec 2026 2:30 pm. For more than one TAT, put each on its own line.</span>
       </label>
+      {lines.length > 0 && (
+        <ul className="text-sm mb-3 space-y-1">
+          {lines.map((l, k) => {
+            if (!l.tat) return <li key={k} style={{ color: C.danger }}><span className="num">{l.line}</span>: can't read this as a date</li>;
+            const past = l.tat.date.getTime() < Date.now();
+            return (
+              <li key={k} className="text-ink">
+                {lines.length > 1 && <span className="text-ink-3">TAT {k + 1}: </span>}
+                {l.tat.date.toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                {l.tat.noTime && <span className="text-xs" style={{ color: C.warning }}> (no time given: end of the day)</span>}
+                {past && <span className="text-xs" style={{ color: C.warning }}> (already past)</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {err && <Note tone="err">{err}</Note>}
       <div className="flex gap-2 justify-end flex-wrap mt-4">
         {chosen.some((i) => i.tat_at) && <Button tone="quiet" className="mr-auto" onClick={() => save(true)} disabled={busy}>Remove TAT</Button>}
@@ -616,7 +722,14 @@ function describe(r: api.EmailAuditRow): string {
   const d = r.details || {};
   if (r.action === "Uploaded report")
     return `${d.file ?? ""} (${d.type === "scan" ? "scanned" : "Meditech file"}${d.mode === "partial" ? ", add only" : ""}${d.report_run ? `, run ${d.report_run}` : ""}): ${d.rows} rows, ${d.new} new, ${d.carried_over} already listed, ${d.already_worked != null ? `${d.already_worked} already worked (skipped)` : `${d.flagged} flagged`}, ${d.cleared} cleared`;
+  if (r.action === "TAT set" && Array.isArray(d.tats)) { // several TATs (18_email_multi_tat.sql)
+    const list = (a: unknown) => (Array.isArray(a) ? a.map((t) => fmtIso(String(t))).join(", ") : "");
+    return d.tats.length ? `due ${list(d.tats)}${list(d.was_tats) ? ` (was ${list(d.was_tats)})` : ""}` : "TAT removed";
+  }
   if (r.action === "TAT set") return d.tat ? `due ${fmtIso(d.tat)}${d.was ? ` (was ${fmtIso(d.was)})` : ""}` : "TAT removed";
+  if (r.action === "TAT worked") return `the TAT due ${fmtIso(d.tat)}${d.late ? ", after it had passed" : ""}`;
+  if (r.action === "TAT worked undone") return `the TAT due ${fmtIso(d.tat)}`;
+  if (r.action === "Marked worked" && d.tat && d.count > 1) return d.late ? `after one of its ${d.count} TATs` : `within its ${d.count} TATs`;
   if (r.action === "Marked worked" && d.tat) return d.late ? `after its TAT (${fmtIso(d.tat)})` : `within its TAT (${fmtIso(d.tat)})`;
   if (r.action === "Already worked: skipped")
     return `worked by ${String(d.worked_by ?? "").split("@")[0]}${d.worked_at ? ` at ${fmtIso(d.worked_at)}` : ""}${d.times_skipped > 1 ? `; skipped ${d.times_skipped} times` : ""}`;

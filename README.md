@@ -337,7 +337,7 @@ Tracks requisitions for the **MDS-LANCET LABORATORIES-EMAIL** account from the d
 - **Already worked requisitions are skipped automatically.** If a new report contains a Req # that has already been worked, even one worked long ago that had left the report and come back, it is not put back on To work and is not flagged. It stays on **Worked** (with *Skipped in n later reports*), the upload counts it as *already worked (skipped)*, and the Audit trail records each skip. Worked Req #s are kept permanently, so this works however old the original work is.
 - **Flagged for removal**: only appears while there are requisitions flagged before automatic skipping was switched on (`14_email_skip_worked.sql`). Remove them in Meditech, then **Mark as removed**; the tab disappears when it is empty.
 - **Close the day** (next to *Upload today's report*): moves every Req # still not worked (To work and Pending) to the **Carried over** tab. To move only some, use **Carry over** on a row, or tick several and **Carry over n**.
-- **Carried over**: staff **type in a TAT** (due date and time) for each Req #, or tick several and **Set TAT for n** at once. Req #s without a TAT are listed first with a *No TAT yet* label; the rest show time left, or how long they are overdue (with a red edge). Overdue ones get a **Delay reason** button (the same form as the Tracker; admins see these on the Delays page under the *Email* department). **Move back** returns one to To work / Pending. A Req # leaves the tab when it is marked worked, or when a full report clears it.
+- **Carried over**: staff **paste or type a TAT** (due date and time, day first: `24/12/2026 14:30`, `24/12/26 1430` or `24 Dec 2026 2:30 pm`) for each Req #, or tick several and **Set TAT for n** at once. A Req # with tests due at different times can have **several TATs**, one per line; each then has a tick box for when that part is worked, and the Req # counts as overdue from the soonest TAT not yet ticked. Req #s without a TAT are listed first with a *No TAT yet* label; the rest show time left, or how long they are overdue (with a red edge). Overdue ones get a **Delay reason** button (the same form as the Tracker; admins see these on the Delays page under the *Email* department). **Move back** returns one to To work / Pending. A Req # leaves the tab when it is marked worked, or when a full report clears it.
 - **Worked**: what has been worked or removed, with who and when, and whether a carried-over Req # was worked within its TAT. **Undo** puts one back.
 - **Uploads**: every upload with its counts. **Undo it** (next to *Last upload*) reverses the most recent upload completely.
 - **Audit trail** (admins only): every upload, undo, requisition added, worked, flagged, removed and cleared, with who and when. Filter by dates, Req #, person or action; click a Req # to see its full history; **Export (CSV)**. It is recorded automatically and cannot be edited or deleted.
@@ -438,7 +438,7 @@ Open the Render address. Because nobody exists yet, the app shows **Create the f
 
 ### 5. Upgrading an existing installation
 
-1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql`, `13_delay_notes.sql`, `14_email_skip_worked.sql`, `15_email_carry_over.sql`, `16_email_carry_selected.sql` and `17_staff_names.sql` not yet run, in that order, in the SQL Editor.
+1. Run any of `supabase/03_sample_transport.sql`, `04_fix_table_permissions.sql`, `05_report_delivery.sql`, `06_report_release.sql`, `07_wall_display.sql`, `08_courier_routes.sql`, `09_email_tracking.sql`, `10_load_routes.sql`, `11_email_audit.sql`, `12_sample_receipt_audit.sql`, `13_delay_notes.sql`, `14_email_skip_worked.sql`, `15_email_carry_over.sql`, `16_email_carry_selected.sql`, `17_staff_names.sql` and `18_email_multi_tat.sql` not yet run, in that order, in the SQL Editor.
 2. Redeploy the `manage-staff` Edge Function with the current `supabase/functions/manage-staff/index.ts` (it adds the Courier role and photo clean-up). Keep **Verify JWT** off.
 3. Push the updated code to GitHub so Render redeploys.
 
@@ -524,6 +524,7 @@ supabase/
   15_email_carry_over.sql      Email tracking: Close the day, Carried over tab with a TAT per Req #
   16_email_carry_selected.sql  Email tracking: carry over chosen Req #s from To work / Pending
   17_staff_names.sql        Samples and wall display: show couriers by full name instead of the start of their email
+  18_email_multi_tat.sql    Email tracking: several TATs for one Req #, each ticked as it is worked
   10_load_routes.sql        Loads 11 courier routes, 98 route sites and 29 branches/depots (safe to re-run)
   functions/manage-staff/index.ts   Edge Function for staff accounts
   optional_add_staff_by_sql.sql     Manual alternative to the Staff tab

@@ -518,7 +518,12 @@ export interface EmailItem {
   flagged_at: string | null; removed_by: string | null; removed_at: string | null; cleared_at: string | null;
   times_skipped?: number; last_skipped_at?: string | null; // 14_email_skip_worked.sql
   carried_at?: string | null; carried_by?: string | null; tat_at?: string | null; tat_set_by?: string | null; tat_set_at?: string | null; // 15_email_carry_over.sql
+  tats?: EmailTat[] | null; // 18_email_multi_tat.sql
 }
+/** One due time of a Req #, and when it was ticked as worked (if it has been). */
+export interface EmailTat { at: string; done_at?: string | null; done_by?: string | null }
+/** A Req #'s TATs, soonest first. Until 18_email_multi_tat.sql has been run, its single TAT. */
+export const emailTats = (i: EmailItem): EmailTat[] => (i.tats?.length ? i.tats : i.tat_at ? [{ at: i.tat_at }] : []);
 export interface EmailBatch {
   id: number; file_name: string | null; source: string | null; run_date: string | null; mode: "full" | "partial";
   uploaded_by: string; uploaded_at: string; row_count: number; stats: Record<string, number> | null; undone_at: string | null;
@@ -542,6 +547,20 @@ const carryErr = (e: Error) => /email_close_day|email_set_tat|email_uncarry|sche
 export const emailCloseDay = () => (call(client().rpc("email_close_day"), "Closing the day") as Promise<number>).catch((e) => { throw carryErr(e); });
 export const emailSetTat = (ids: number[], tat: string | null) =>
   (call(client().rpc("email_set_tat", { p_ids: ids, p_tat: tat }), "Setting TAT") as Promise<number>).catch((e) => { throw carryErr(e); });
+const multiTatMissing = (e: Error) => /email_set_tats|email_tat_done|schema cache/i.test(e.message);
+const multiTatErr = new Error("More than one TAT isn't set up yet. Ask an admin to run supabase/18_email_multi_tat.sql in the Supabase SQL Editor.");
+/** Set a Req #'s TATs (ISO times; an empty list removes them). */
+export const emailSetTats = (ids: number[], tats: string[]) =>
+  (call(client().rpc("email_set_tats", { p_ids: ids, p_tats: tats }), "Setting TAT") as Promise<number>).catch((e: Error) => {
+    if (!multiTatMissing(e)) throw e;
+    if (tats.length > 1) throw multiTatErr;
+    return emailSetTat(ids, tats[0] ?? null); // 18 not run yet: one TAT still works
+  });
+/** Tick or untick one TAT of a Req # as worked. */
+export const emailTatDone = (id: number, at: string, done: boolean) =>
+  (call(client().rpc("email_tat_done", { p_id: id, p_tat: at, p_done: done }), "Saving") as Promise<number>).catch((e: Error) => {
+    throw multiTatMissing(e) ? multiTatErr : e;
+  });
 export const emailCarry = (ids: number[]) => (call(client().rpc("email_carry", { p_ids: ids }), "Carrying over") as Promise<number>).catch((e: Error) => {
   throw /email_carry|schema cache/i.test(e.message) ? new Error("Carrying over chosen Req #s isn't set up yet. Ask an admin to run supabase/16_email_carry_selected.sql in the Supabase SQL Editor.") : e;
 });
